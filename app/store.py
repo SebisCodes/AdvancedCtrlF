@@ -191,6 +191,51 @@ def unpack_archive(path: Path, dest: Path, budget: dict | None = None) -> list[P
     return out
 
 
+def read_document(doc: dict, path: Path, ctx: Context) -> None:
+    """Read a file into a document record: kind, status, message, passages and language.
+
+    Args:
+        doc (dict): record with "name" and optionally "display_name"; receives the result.
+        path (Path): the file to read.
+        ctx (Context): settings, OCR engine, progress and cancellation.
+    """
+    ctx.progress(f"Reading {doc['name']} …")
+    doc.update(kind="", status="ok", message="", chunks=[], pages=None, language="und", ocr_pages=0, ocr_images=0)
+    try:
+        kind = sniff(path)
+        doc["kind"] = kind.lstrip(".")
+        res = extract(path, ctx, kind)
+        doc["chunks"] = res.chunks
+        doc["pages"] = res.meta.get("pages")
+        doc["pages_approx"] = res.meta.get("pages_approx", False)
+        doc["language"] = res.meta.get("language", "und")
+        doc["ocr_pages"] = res.meta.get("ocr_pages", 0)
+        doc["ocr_images"] = res.meta.get("ocr_images", 0)
+        doc["needs_ocr"] = bool(res.meta.get("ocr_skipped"))
+        if res.meta.get("warning"):
+            doc["status"], doc["message"] = "warn", res.meta["warning"]
+        elif res.meta.get("note"):
+            doc["message"] = res.meta["note"]
+        elif doc["needs_ocr"]:
+            doc["status"], doc["message"] = "warn", (f"{res.meta['ocr_skipped']} image(s) not read: "
+                                                     "OCR language data missing - ⚙ Menu → Languages and packs")
+        elif not res.chunks:
+            doc["status"], doc["message"] = "warn", "No text found"
+    except ExtractError as e:
+        doc["status"], doc["message"] = "error", str(e)
+    except Exception as e:  # broken files must never stop the program
+        log.exception("Error in %s", path)
+        doc["status"], doc["message"] = "error", f"{type(e).__name__}: {e}"
+    if not doc["chunks"]:
+        # Every file can at least be found by its name (and folder), even without any text
+        doc["chunks"] = [{"loc": {"kind": "file"}, "text": doc.get("display_name") or doc["name"]}]
+    doc["indexed"] = datetime.now().isoformat(timespec="seconds")
+    level = {"ok": logging.INFO, "warn": logging.WARNING}.get(doc["status"], logging.ERROR)
+    log.log(level, "Read %s [%s]: %s chunks, %s OCR page(s), %s OCR image(s)%s", doc.get("display_name") or doc["name"],
+            doc["kind"] or "?", len(doc["chunks"]), doc.get("ocr_pages", 0), doc.get("ocr_images", 0),
+            f" - {doc['message']}" if doc["message"] else "")
+
+
 class Store:
     @staticmethod
     def index_path(doc_id) -> Path:
@@ -311,48 +356,11 @@ class Store:
             "size": src.stat().st_size, "added": datetime.now().isoformat(timespec="seconds"),
             **(extra or {}),
         }
-        self._extract_into(doc, target, ctx)
+        read_document(doc, target, ctx)
         self._save(doc)
         with self._lock:
             self._by_sha[sha] = doc_id
         return doc
-
-    def _extract_into(self, doc: dict, path: Path, ctx: Context) -> None:
-        ctx.progress(f"Reading {doc['name']} …")
-        doc.update(kind="", status="ok", message="", chunks=[], pages=None, language="und", ocr_pages=0, ocr_images=0)
-        try:
-            kind = sniff(path)
-            doc["kind"] = kind.lstrip(".")
-            res = extract(path, ctx, kind)
-            doc["chunks"] = res.chunks
-            doc["pages"] = res.meta.get("pages")
-            doc["pages_approx"] = res.meta.get("pages_approx", False)
-            doc["language"] = res.meta.get("language", "und")
-            doc["ocr_pages"] = res.meta.get("ocr_pages", 0)
-            doc["ocr_images"] = res.meta.get("ocr_images", 0)
-            doc["needs_ocr"] = bool(res.meta.get("ocr_skipped"))
-            if res.meta.get("warning"):
-                doc["status"], doc["message"] = "warn", res.meta["warning"]
-            elif res.meta.get("note"):
-                doc["message"] = res.meta["note"]
-            elif doc["needs_ocr"]:
-                doc["status"], doc["message"] = "warn", (f"{res.meta['ocr_skipped']} image(s) not read: "
-                                                         "OCR language data missing - ⚙ Menu → Languages and packs")
-            elif not res.chunks:
-                doc["status"], doc["message"] = "warn", "No text found"
-        except ExtractError as e:
-            doc["status"], doc["message"] = "error", str(e)
-        except Exception as e:  # broken files must never stop the program
-            log.exception("Error in %s", path)
-            doc["status"], doc["message"] = "error", f"{type(e).__name__}: {e}"
-        if not doc["chunks"]:
-            # Every file can at least be found by its name (and folder), even without any text
-            doc["chunks"] = [{"loc": {"kind": "file"}, "text": doc.get("display_name") or doc["name"]}]
-        doc["indexed"] = datetime.now().isoformat(timespec="seconds")
-        level = {"ok": logging.INFO, "warn": logging.WARNING}.get(doc["status"], logging.ERROR)
-        log.log(level, "Read %s [%s]: %s chunks, %s OCR page(s), %s OCR image(s)%s", doc.get("display_name") or doc["name"],
-                doc["kind"] or "?", len(doc["chunks"]), doc.get("ocr_pages", 0), doc.get("ocr_images", 0),
-                f" - {doc['message']}" if doc["message"] else "")
 
     def _error_doc(self, src: Path, prefix: str, msg: str) -> dict:
         log.error("Skipped %s: %s", prefix + src.name, msg)
@@ -364,7 +372,7 @@ class Store:
     # ------------------------------------------------------------ Maintenance
     def reindex(self, doc: dict, ctx: Context) -> dict:
         new = {k: v for k, v in doc.items() if k not in ("chunks",)}
-        self._extract_into(new, self.stored_path(doc), ctx)
+        read_document(new, self.stored_path(doc), ctx)
         self._save(new)
         return new
 

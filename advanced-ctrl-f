@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# =====================================================================
+#  Advanced Ctrl+F - command line for Linux and macOS
+#
+#  Usage:  ./advanced-ctrl-f index FOLDER
+#          ./advanced-ctrl-f search FOLDER 'QUERY' [--json]
+#          ./advanced-ctrl-f --help
+#
+#  Uses the Python that start.sh prepared in ./python/. On the very first
+#  call it runs "start.sh --setup"; its messages go to stderr.
+#  May be linked from a folder of $PATH. Written for bash 3.2 (macOS).
+# =====================================================================
+set -euo pipefail
+
+self="${BASH_SOURCE[0]}"
+while [ -L "$self" ]; do                       # follow links to the program folder
+    target="$(readlink "$self")"
+    case "$target" in /*) self="$target" ;; *) self="$(dirname "$self")/$target" ;; esac
+done
+ROOT="$(cd "$(dirname "$self")" && pwd -P)"
+
+# Prints the interpreter prepared by start.sh (same order as there); status 1 when there is none.
+find_python() {
+    local c
+    for c in "${PYTHON_BIN:-}" "$ROOT/python/bin/python3" "$ROOT/python/python/bin/python3" "$ROOT/python/venv/bin/python3"; do
+        if [ -n "$c" ] && [ -x "$c" ]; then printf '%s\n' "$c"; return 0; fi
+    done
+    return 1
+}
+
+PY="$(find_python)" || { /bin/bash "$ROOT/start.sh" --setup >&2 && PY="$(find_python)"; } || {
+    echo "advanced-ctrl-f: no Python found - see data/setup.log" >&2; exit 7; }
+exec "$PY" -I "$ROOT/advanced_ctrl_f_cli.py" ${@+"$@"}

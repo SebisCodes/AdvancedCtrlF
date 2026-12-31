@@ -7,6 +7,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     strategy:
@@ -21,7 +24,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0, pinned to the commit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1, pinned to the commit
 
       - name: Launcher setup (Linux)
         if: runner.os == 'Linux'
@@ -58,6 +61,24 @@ jobs:
         run: |
           $PY -I -W ignore tests/test_all.py 2>&1 | tee unit-tests.txt
           test "${PIPESTATUS[0]}" = 0
+
+      - name: Command line tests
+        run: |
+          $PY -I -W ignore tests/test_cli.py 2>&1 | tee cli-tests.txt
+          test "${PIPESTATUS[0]}" = 0
+
+      - name: Command line through its own launcher (macOS, Linux)
+        if: runner.os != 'Windows'
+        run: |
+          ./advanced-ctrl-f index tests
+          ./advanced-ctrl-f search tests 'Kündigungsfrist' --json
+
+      - name: Command line through its own launcher (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call advanced-ctrl-f.cmd index tests || exit /b 1
+          call advanced-ctrl-f.cmd search tests "\"three months\" type:py" --json
 
       - name: GUI smoke test
         run: $PY -I -W ignore tests/smoke_gui.py
@@ -105,7 +126,9 @@ jobs:
             echo "::error title=setup.log (${{ runner.os }})::$msg"
           fi
           # failed tests: only the tracebacks, without the progress lines
-          if [ -f unit-tests.txt ] && grep -Eq '^(FAILED|ERROR:|FAIL:)' unit-tests.txt; then
-            msg=$(awk '/^(ERROR|FAIL): /{p=1} p' unit-tests.txt | tail -n 120 | tr -d '\r' | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
-            echo "::error title=Unit tests (${{ runner.os }})::$msg"
-          fi
+          for f in unit-tests.txt cli-tests.txt; do
+            if [ -f "$f" ] && grep -Eq '^(FAILED|ERROR:|FAIL:)' "$f"; then
+              msg=$(awk '/^(ERROR|FAIL): /{p=1} p' "$f" | tail -n 120 | tr -d '\r' | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+              echo "::error title=$f (${{ runner.os }})::$msg"
+            fi
+          done

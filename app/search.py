@@ -41,6 +41,7 @@ TOKEN = re.compile(rf"(?:[^\W_]|[{langmod.MARKS}])+", re.UNICODE)
 _DENSE = re.compile("[฀-๿぀-ヿ㐀-䶿一-鿿豈-﫿가-힯]+")
 _STRIP = re.compile("[̀-֑ͯ-ׇً-ٰٟ]")   # accents, Hebrew/Arabic vowel marks
 K1, B = 1.2, 0.75
+WEIGHT_PREFIX = 0.85      # words that start with an explicit prefix*
 # share of the meaning score in the combined score: low when some chunk contains all
 # query words, high when none does (the searcher evidently does not know the words)
 MEANING_WEIGHT_MIN = 0.3
@@ -196,6 +197,7 @@ class Term:
     base: str                 # folded word without stemming (prefix, infix, typos)
     forms: tuple[str, ...]    # index forms in every candidate language
     prefix: bool = False
+    word: str = ""            # the word as typed
 
 
 @dataclass
@@ -222,7 +224,7 @@ def _terms(val: str, langs) -> list[Term]:
     for a, b in _pieces(val):
         w = val[a:b]
         forms = tuple(dict.fromkeys([norm(w, None)] + [norm(w, l) for l in langs]))
-        out.append(Term(fold(w), forms))
+        out.append(Term(fold(w), forms, word=w))
     return out
 
 
@@ -255,7 +257,7 @@ def parse_query(text: str, langs=()) -> Query:
             q.terms += toks
         else:
             prefix = val.endswith("*")
-            q.terms += [Term(t.base, t.forms, prefix and i == len(toks) - 1) for i, t in enumerate(toks)]
+            q.terms += [Term(t.base, t.forms, prefix and i == len(toks) - 1, t.word) for i, t in enumerate(toks)]
     # drop duplicate terms, keep order
     seen, terms = set(), []
     for t in q.terms:
@@ -265,6 +267,123 @@ def parse_query(text: str, langs=()) -> Query:
     q.terms = terms
     q.text = " ".join(free)
     return q
+
+
+def is_in_scope(doc: dict, q: Query, folder: tuple[str, ...] | None = None) -> bool:
+    """Whether a document passes the filters type:, file: and folder: of a query.
+
+    Args:
+        doc (dict): record with "kind" and "display_name".
+        q (Query): the query.
+        folder (tuple[str, ...] | None): path parts of a folder the document has to lie in.
+    Returns:
+        bool: True for a document the query looks at.
+    """
+    if q.kinds and doc.get("kind", "") not in q.kinds:
+        return False
+    if q.files and not all(f in fold(doc.get("display_name") or doc.get("name", "")) for f in q.files):
+        return False
+    if folder and not in_folder(doc, folder):
+        return False
+    return not q.folders or all(f in fold("/".join(folder_of(doc))) for f in q.folders)
+
+
+# ---------------------------------------------------------------- Expansion
+def get_words_within(word: str, candidates, distance: int) -> list[tuple[int, str]]:
+    """Candidates within an edit distance of a word.
+
+    Args:
+        word (str): folded word.
+        candidates (Iterable[str]): index words to compare.
+        distance (int): largest number of edits.
+    Returns:
+        list[tuple[int, str]]: (number of edits, candidate) for every other word close enough.
+    """
+    out = []
+    for t in candidates:
+        if t != word and abs(len(t) - len(word)) <= distance:
+            d = levenshtein(word, t, distance)
+            if d <= distance:
+                out.append((d, t))
+    return out
+
+
+def expand_term(words, term: Term, is_last: bool) -> dict[str, float]:
+    """Index words a query word stands for: exact forms, beginnings, parts of compounds and,
+    for rare words, typing errors.
+
+    Args:
+        words (object): vocabulary with df(word), find_prefixed(prefix), find_containing(part)
+            and find_similar(word, distance), such as SearchIndex.
+        term (Term): the query word.
+        is_last (bool): True for a last word that may still be incomplete.
+    Returns:
+        dict[str, float]: index word -> weight from 0 to 1.
+    """
+    exp: dict[str, float] = {}
+    for f in term.forms:
+        if words.df(f):
+            exp[f] = 1.0
+    base = term.base
+    if base.isdigit():
+        return exp
+    if words.df(base):
+        exp.setdefault(base, 0.95)
+    if _DENSE.match(base):                       # character pairs need no further expansion
+        return exp
+    # prefix: explicit with * or automatic for the last word (search as you type)
+    if (term.prefix or is_last) and len(base) >= 3:
+        cands = [t for t in words.find_prefixed(base) if t not in exp]
+        for t in sorted(cands, key=words.df, reverse=True)[:150]:
+            exp.setdefault(t, WEIGHT_PREFIX if term.prefix else 0.7)
+    # infix (compounds: "vertrag" in "arbeitsvertrag")
+    stems = {f for f in term.forms if len(f) >= 4} | ({base} if len(base) >= 4 else set())
+    cands = set()
+    for st in stems:
+        cands.update(words.find_containing(st))
+    for t in sorted(cands, key=words.df, reverse=True)[:150]:
+        exp.setdefault(t, 0.6)
+    # typos, if the word is rare or missing; numbers such as "573c" name one thing exactly
+    if len(base) >= 4 and not any(c.isdigit() for c in base) and max(words.df(f) for f in term.forms + (base,)) < 3:
+        fuzzy = [(d, -words.df(t), t) for d, t in words.find_similar(base, 1 if len(base) <= 6 else 2)]
+        for d, _, t in sorted(fuzzy)[:30]:
+            exp.setdefault(t, 0.55 if d == 1 else 0.4)
+    return exp
+
+
+def get_word_window(pos_lists: list[list[int]]) -> tuple[int, bool]:
+    """Smallest stretch of a passage that holds every matched query word.
+
+    Args:
+        pos_lists (list[list[int]]): word positions in the passage, one list per query word.
+    Returns:
+        tuple[int, bool]: width in words, and True for words side by side in query order.
+    """
+    events = sorted((p, i) for i, pl in enumerate(pos_lists) for p in pl[:200] if p < 10 ** 6)
+    k = len(pos_lists)
+    if not events:
+        return 10 ** 6, False
+    count: dict[int, int] = defaultdict(int)
+    have = 0
+    best = 10 ** 6
+    best_ordered = False
+    left = 0
+    for right, (p, i) in enumerate(events):
+        if count[i] == 0:
+            have += 1
+        count[i] += 1
+        while have == k:
+            lp, li = events[left]
+            width = p - lp + 1
+            if width < best:
+                best = width
+                seq = [ti for _, ti in events[left:right + 1]]
+                best_ordered = width == k and seq == sorted(seq)
+            count[li] -= 1
+            if count[li] == 0:
+                have -= 1
+            left += 1
+    return best, best_ordered
 
 
 # ---------------------------------------------------------------- Result
@@ -460,7 +579,7 @@ class SearchIndex:
             self._tri = tri
         return self._tri
 
-    def _containing(self, part: str, limit: int = 3000) -> list[str]:
+    def find_containing(self, part: str, limit: int = 3000) -> list[str]:
         """Vocabulary words that contain `part` but do not start with it (substring search
         on the joined vocabulary, much faster than testing every word)."""
         if self._joined is None:
@@ -496,57 +615,51 @@ class SearchIndex:
     def query_langs(self) -> list[str]:
         return [l for l in self.langs if l]
 
+    def find_prefixed(self, prefix: str, limit: int = 2000) -> list[str]:
+        """Index words that start with a prefix.
+
+        Args:
+            prefix (str): folded beginning of the words.
+            limit (int): largest number of words returned.
+        Returns:
+            list[str]: the words in alphabetical order.
+        """
+        vocab, out = self.vocab, []
+        i = bisect_left(vocab, prefix)
+        while i < len(vocab) and vocab[i].startswith(prefix) and len(out) < limit:
+            out.append(vocab[i])
+            i += 1
+        return out
+
+    def find_similar(self, word: str, distance: int) -> list[tuple[int, str]]:
+        """Index words within an edit distance of a word (typing errors).
+
+        Args:
+            word (str): folded word.
+            distance (int): largest number of edits.
+        Returns:
+            list[tuple[int, str]]: (number of edits, index word), in any order.
+        """
+        p = f"${word}$"
+        grams = {p[i:i + 3] for i in range(len(p) - 2)}
+        counts: dict[str, int] = defaultdict(int)
+        tri = self._trigrams()
+        for g in grams:
+            for t in tri.get(g, ()):
+                counts[t] += 1
+        need = max(1, len(grams) - 3 * distance)
+        return get_words_within(word, (t for t, c in counts.items() if c >= need), distance)
+
     def expand(self, term: Term, is_last: bool) -> dict[str, float]:
-        exp: dict[str, float] = {}
-        for f in term.forms:
-            if f in self.post:
-                exp[f] = 1.0
-        base = term.base
-        if base.isdigit():
-            return exp
-        if base in self.post:
-            exp.setdefault(base, 0.95)
-        if _DENSE.match(base):                       # character pairs need no further expansion
-            return exp
-        vocab = self.vocab
-        # prefix: explicit with * or automatic for the last word (search as you type)
-        if (term.prefix or is_last) and len(base) >= 3:
-            w = 0.85 if term.prefix else 0.7
-            i = bisect_left(vocab, base)
-            cands = []
-            while i < len(vocab) and vocab[i].startswith(base) and len(cands) < 2000:
-                if vocab[i] not in exp:
-                    cands.append(vocab[i])
-                i += 1
-            for t in sorted(cands, key=self.df, reverse=True)[:150]:
-                exp.setdefault(t, w)
-        # infix (compounds: "vertrag" in "arbeitsvertrag")
-        stems = {f for f in term.forms if len(f) >= 4} | ({base} if len(base) >= 4 else set())
-        cands = set()
-        for st in stems:
-            cands.update(self._containing(st))
-        for t in sorted(cands, key=self.df, reverse=True)[:150]:
-            exp.setdefault(t, 0.6)
-        # typos, if the word is rare or missing
-        if len(base) >= 4 and max(self.df(f) for f in term.forms + (base,)) < 3:
-            maxd = 1 if len(base) <= 6 else 2
-            p = f"${base}$"
-            grams = {p[i:i + 3] for i in range(len(p) - 2)}
-            counts: dict[str, int] = defaultdict(int)
-            tri = self._trigrams()
-            for g in grams:
-                for t in tri.get(g, ()):
-                    counts[t] += 1
-            need = max(1, len(grams) - 3 * maxd)
-            fuzzy = []
-            for t, c in counts.items():
-                if c >= need and t != base and abs(len(t) - len(base)) <= maxd:
-                    d = levenshtein(base, t, maxd)
-                    if d <= maxd:
-                        fuzzy.append((d, -self.df(t), t))
-            for d, _, t in sorted(fuzzy)[:30]:
-                exp.setdefault(t, 0.55 if d == 1 else 0.4)
-        return exp
+        """Index words a query word stands for, see expand_term.
+
+        Args:
+            term (Term): the query word.
+            is_last (bool): True for a last word that may still be incomplete.
+        Returns:
+            dict[str, float]: index word -> weight from 0 to 1.
+        """
+        return expand_term(self, term, is_last)
 
     # ------------------------------------------------ Search
     def search(self, text: str, kinds: set[str] | None = None, limit: int = 300,
@@ -598,7 +711,7 @@ class SearchIndex:
             floor = max(MEANING_FLOOR, typical + MEANING_RELATIVE * (best_sim - typical))
             pick = sims
             if folder or q.folders or q.kinds or q.files:    # candidates only from the documents in scope
-                allowed = [c for did, doc in self.docs.items() if self._in_scope(doc, q, folder)
+                allowed = [c for did, doc in self.docs.items() if is_in_scope(doc, q, folder)
                            for c in self.doc_cids.get(did, ())]
                 pick = np.where(np.isin(sem_cids, allowed), sims, -np.inf)
             k = min(MEANING_CANDIDATES, len(sims))
@@ -630,14 +743,14 @@ class SearchIndex:
         for cid in cands:
             did, ci = self.refs[cid]
             doc = self.docs[did]
-            if not self._in_scope(doc, q, folder):
+            if not is_in_scope(doc, q, folder):
                 continue
             matched = [i for i in range(nterms) if cid in term_scores[i]]
             score = sum(term_scores[i][cid] for i in matched)
             cov = len(matched) / nterms
             score *= 0.25 + 0.75 * cov ** 2
             if len(matched) > 1:
-                window, ordered = self._proximity([term_pos[i][cid] for i in matched])
+                window, ordered = get_word_window([term_pos[i][cid] for i in matched])
                 score *= 1 + 0.8 * (len(matched) - 1) / max(1, window - len(matched) + 1)
                 if ordered:
                     score *= 1.4
@@ -660,16 +773,6 @@ class SearchIndex:
                 h.match_terms = mt
         self._qv = qv
         return top, q
-
-    @staticmethod
-    def _in_scope(doc: dict, q: Query, folder: tuple[str, ...] | None) -> bool:
-        if q.kinds and doc.get("kind", "") not in q.kinds:
-            return False
-        if q.files and not all(f in fold(doc.get("display_name") or doc.get("name", "")) for f in q.files):
-            return False
-        if folder and not in_folder(doc, folder):
-            return False
-        return not q.folders or all(f in fold("/".join(folder_of(doc))) for f in q.folders)
 
     @staticmethod
     def _combine(results: list[Hit], typical_top: tuple[float, float] | None) -> None:
@@ -700,35 +803,6 @@ class SearchIndex:
             lists.append(pos)
         rest = lists[1:]
         return any(all(p + k + 1 in s for k, s in enumerate(rest)) for p in lists[0])
-
-    @staticmethod
-    def _proximity(pos_lists: list[list[int]]) -> tuple[int, bool]:
-        """Smallest window containing all words; ordered = adjacent and in query order."""
-        events = sorted((p, i) for i, pl in enumerate(pos_lists) for p in pl[:200] if p < 10 ** 6)
-        k = len(pos_lists)
-        if not events:
-            return 10 ** 6, False
-        count: dict[int, int] = defaultdict(int)
-        have = 0
-        best = 10 ** 6
-        best_ordered = False
-        left = 0
-        for right, (p, i) in enumerate(events):
-            if count[i] == 0:
-                have += 1
-            count[i] += 1
-            while have == k:
-                lp, li = events[left]
-                width = p - lp + 1
-                if width < best:
-                    best = width
-                    seq = [ti for _, ti in events[left:right + 1]]
-                    best_ordered = width == k and seq == sorted(seq)
-                count[li] -= 1
-                if count[li] == 0:
-                    have -= 1
-                left += 1
-        return best, best_ordered
 
     # ------------------------------------------------ Presentation
     def chunk_of(self, hit: Hit) -> dict:
@@ -772,29 +846,43 @@ class SearchIndex:
         """(snippet, highlight spans relative to the snippet, offset of the best hit in the chunk)."""
         text = self.chunk_of(hit)["text"]
         spans = self.highlights(text, hit.match_terms, hit.lang) or self.meaning_spans(hit, text)
-        if not spans:
-            return text[:width], [], 0
-        # find the window with the most hits
-        best_i, best_n, j = 0, 0, 0
-        for i in range(len(spans)):
-            while j < len(spans) and spans[j][1] - spans[i][0] <= width * 0.8:
-                j += 1
-            if j - i > best_n:
-                best_i, best_n = i, j - i
-        center = spans[best_i][0]
-        start = max(0, center - width // 4)
-        if start:
-            ws = text.rfind(" ", 0, start)
-            start = ws + 1 if ws >= 0 and start - ws < 30 else start
-        end = min(len(text), start + width)
-        if end < len(text):
-            we = text.find(" ", end)
-            end = we if 0 <= we - end < 30 else end
-        snip = text[start:end]
-        rel = [(s - start, e - start) for s, e in spans if s >= start and e <= end]
-        prefix = "… " if start else ""
-        rel = [(s + len(prefix), e + len(prefix)) for s, e in rel]
-        return prefix + snip + (" …" if end < len(text) else ""), rel, spans[best_i][0]
+        return get_snippet(text, spans, width)
+
+
+def get_snippet(text: str, spans: list[tuple[int, int]], width: int = 260) -> tuple[str, list[tuple[int, int]], int]:
+    """The part of a passage with the most highlighted words.
+
+    Args:
+        text (str): the passage.
+        spans (list[tuple[int, int]]): start and end of every highlighted word.
+        width (int): length of the part in characters.
+    Returns:
+        tuple[str, list[tuple[int, int]], int]: the part, the highlights inside it, and the
+            offset of its first highlighted word in the passage.
+    """
+    if not spans:
+        return text[:width], [], 0
+    # find the window with the most hits
+    best_i, best_n, j = 0, 0, 0
+    for i in range(len(spans)):
+        while j < len(spans) and spans[j][1] - spans[i][0] <= width * 0.8:
+            j += 1
+        if j - i > best_n:
+            best_i, best_n = i, j - i
+    center = spans[best_i][0]
+    start = max(0, center - width // 4)
+    if start:
+        ws = text.rfind(" ", 0, start)
+        start = ws + 1 if ws >= 0 and start - ws < 30 else start
+    end = min(len(text), start + width)
+    if end < len(text):
+        we = text.find(" ", end)
+        end = we if 0 <= we - end < 30 else end
+    snip = text[start:end]
+    rel = [(s - start, e - start) for s, e in spans if s >= start and e <= end]
+    prefix = "… " if start else ""
+    rel = [(s + len(prefix), e + len(prefix)) for s, e in rel]
+    return prefix + snip + (" …" if end < len(text) else ""), rel, spans[best_i][0]
 
 
 # ---------------------------------------------------------------- Location as text

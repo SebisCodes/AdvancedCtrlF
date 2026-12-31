@@ -728,6 +728,8 @@ class UpdaterTests(Base):
         self.assertEqual(updater.apply(root, staged_dir, pub), "1.5.0")
         self.assertIn("1.5.0", (root / "app" / "__init__.py").read_text())
         self.assertIn("1.5.0", (root / "start.sh").read_text())
+        if os.name != "nt":
+            self.assertTrue(os.access(root / "start.sh", os.X_OK), "the launcher stays executable")
         for keep in ("data/index/doc.json", "config/config.json", "python/bin/python3"):
             self.assertEqual((root / keep).read_text(), "mine")
         self.assertTrue(any((root / "data" / "updates").glob("backup-*/app/__init__.py")))

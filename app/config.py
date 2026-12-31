@@ -6,6 +6,7 @@ All data lives next to the program (portable):
     data/index/          one JSON per document (text + locations)
     data/tessdata/       OCR language packs
     data/models/meaning/ model for search by meaning (optional download)
+    data/folders/        folder indexes of the command line
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ DOCS_DIR = DATA_DIR / "documents"
 INDEX_DIR = DATA_DIR / "index"
 TESSDATA_DIR = DATA_DIR / "tessdata"
 MEANING_DIR = DATA_DIR / "models" / "meaning"
+FOLDERS_DIR = DATA_DIR / "folders"
 LOG_FILE = DATA_DIR / "advanced_ctrl_f.log"
 
 DEFAULTS: dict = {
@@ -44,6 +46,8 @@ DEFAULTS: dict = {
     "max_file_mb": 500,
     "max_results": 300,
     "one_hit_per_doc": False,
+    "cli_results": 20,            # command line: hits per search
+    "cli_context": 10,            # command line: lines or passages shown around a place
     "pdf_viewer": "",             # optional: path to a preferred PDF viewer
     "window": {},
 }

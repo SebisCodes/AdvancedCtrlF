@@ -6,6 +6,7 @@ best matching passages ranked in a table – with page / slide / line / cell, a 
 
 - Works on **Windows, macOS and Linux**, fully portable (everything lives in the program folder)
 - Ships its own launcher that finds – or automatically downloads – a local Python
+- A **command line** for scripts and AI agents: index a folder once, search it in under a second ([below](#command-line))
 - No admin rights, no installer, no background services; network access only for the first-start setup, the
   downloads you choose and a daily update check (*Menu → Automatic updates* switches it off)
 
@@ -140,6 +141,78 @@ PDF and image pages with the hits highlighted.
 > **Tip (Windows):** keep the program folder outside of OneDrive/Dropbox. Python and its packages are several
 > thousand files – syncing them is slow and triggers OneDrive's "delete these items?" prompts.
 
+Hits in Markdown files belong to one section each, and the heading above a passage counts in the search.
+
+## Command line
+
+`advanced-ctrl-f` (Windows: `advanced-ctrl-f.cmd`) in the program folder searches folders from a terminal, a script or
+an AI agent - without a window and without a display. It uses the Python that the launcher prepared; if there is none
+yet, the first call prepares it.
+
+```
+./advanced-ctrl-f index  ~/contracts                                 # create the index, or bring it up to date
+./advanced-ctrl-f search ~/contracts 'notice period' --limit 5       # search this folder
+./advanced-ctrl-f search ~/contracts '"three months" type:pdf' --json
+./advanced-ctrl-f show   ~/contracts 2024/lease.md --line 120 --section
+./advanced-ctrl-f list                                               # indexed folders, documents, state
+./advanced-ctrl-f remove ~/contracts                                 # delete the index; the folder stays
+```
+
+- **One folder per search.** The folder is a required argument and must be an indexed folder itself. Every folder has
+  an index file of its own, so a hit from another folder is impossible. An unknown folder is an error (exit code 3).
+- **Updates** read only added and changed files (by size and time) and drop removed ones. An interrupted update goes on
+  where it stopped; until then a search says that the index is incomplete. Searches work during an update.
+- **Queries** use the language of the table above, as **one** argument. Phrases need their double quotes to reach the
+  program: `'"three months"'` in macOS and Linux shells, `"\"three months\""` in the Windows command prompt. A query that
+  begins with `-` stands behind `--`. A number such as `573c` matches exactly.
+- **Ranking:** sections with all words first, headings count most, then closeness and order of the words. Passages with
+  only some of the words follow and say which ones are missing.
+- **`show`** prints the lines around a line (`--context N`), the whole section (`--section`), or the passages around a
+  passage number (`--passage N`) for documents without lines.
+- The files are read like in the window (OCR included, with the language packs installed there). Archives are found by
+  their name; their contents stay packed.
+
+Results go to stdout, messages to stderr. `--json` prints JSON:
+
+| Command | Fields |
+|---------|--------|
+| `search` | `folder`, `query`, `complete`, `updated`, `more`, `hits[]`: `path`, `relative_path`, `name`, `kind`, `location`, `line`, `passage_number`, `heading`, `headings[]`, `score` (1-100, relative to the best hit), `section_words[]` (found elsewhere in the section), `missing_words[]`, `snippet`, `passage` |
+| `show`   | `folder`, `path`, `relative_path`, `kind`, `location`, `first_line`, `last_line`, `heading`, `headings[]`, `text` |
+| `index`  | `folder`, `added`, `changed`, `removed`, `unchanged`, `documents`, `passages`, `rebuilt`, `unnamed`, `seconds`, `problems[]` |
+| `list`   | `folders[]`: `folder`, `state` (`current`, `changed`, `missing`, `incomplete`, `outdated`, `damaged`), `documents`, `passages`, `added`, `changed`, `removed`, `updated`, `index_bytes` |
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 / 1 | done, found something / found nothing |
+| 2 | wrong arguments, or a query without a searchable word |
+| 3 | the folder is not indexed |
+| 4 | a folder or document is not there |
+| 5 | another process is changing the index |
+| 6 | the index is damaged or from another version - `index` builds it anew |
+| 7 | the program is not set up |
+
+The indexes lie in `data/folders/`, apart from the document list of the window; `--data DIR` or the environment variable
+`ADVANCED_CTRL_F_DATA` names another place. They contain the text of the documents. `config/config.json` holds the
+presets `cli_results` (hits per search) and `cli_context` (lines shown around a place).
+
+As a measure: 6,167 Markdown files (190 MB) are indexed in about a minute with 200 MB of memory; a search takes 0.1 to
+0.9 seconds with about 70 MB; the index takes 450 MB on disk.
+
+### Skill for AI agents (optional)
+
+`skill/advanced-ctrl-f/SKILL.md` teaches an AI agent such as Claude Code when and how to use the command line. The
+launcher and the program leave it uninstalled. To install it for your user, link or copy the folder into the skill folder
+of the agent, and put the command on the PATH:
+
+```
+mkdir -p ~/.claude/skills ~/.local/bin
+ln -s "$PWD/skill/advanced-ctrl-f" ~/.claude/skills/advanced-ctrl-f
+ln -s "$PWD/advanced-ctrl-f" ~/.local/bin/advanced-ctrl-f
+```
+
+On Windows copy `skill\advanced-ctrl-f` to `%USERPROFILE%\.claude\skills\` and add the program folder to the PATH.
+To uninstall it, delete these links or copies.
+
 ## Troubleshooting
 
 - **⚙ Menu → Copy diagnostics** copies versions, OCR status, documents that could not be read and the last log
@@ -194,13 +267,17 @@ and the archive.
 ```
 start.cmd / start.sh   launchers (Windows / Linux and macOS)
 start.command          macOS double-click launcher (runs start.sh)
-advanced_ctrl_f.py     entry point
-app/                   application code (extractors, search, UI)
+advanced-ctrl-f(.cmd)  command line (macOS and Linux / Windows)
+advanced_ctrl_f.py     entry point of the window
+advanced_ctrl_f_cli.py entry point of the command line
+app/                   application code (extractors, search, UI, cli = command line, folders = its indexes)
+skill/                 optional skill for AI agents
 tools/                 helper scripts used by the launchers
 tests/                 automated tests
 config/config.json     settings                          (created on first start)
 data/documents/        copies of the added documents     (originals are never modified)
 data/index/            one JSON per document: text passages with their location
+data/folders/          indexes of the command line, one file per folder
 data/tessdata/         OCR language packs (managed via Menu → Languages and packs)
 data/models/meaning/   model for search by meaning (optional, managed there as well)
 data/updates/          prepared update and the backup of the previous version
@@ -247,7 +324,11 @@ The JSON files in `data/index/` are plain and documented by example – each pas
   the server of a link, and stops at the size limit
 - Addresses of downloaded links are logged without query string (no access tokens of pre-signed links in
   `data/advanced_ctrl_f.log` or in copied diagnostics)
-- The copies in `data/documents/` and the index in `data/index/` are stored unencrypted – protect the program
+- Command line: every folder has an index file of its own and a search opens exactly one, so its hits come from that
+  folder alone. Links and Windows junctions that lead out of the folder are left out; `show` reads indexed documents
+  from the index and no other file. Query text is always quoted, never database syntax. Control characters and
+  invisible direction marks from documents and file names are taken out of the text output and escaped in JSON
+- The copies in `data/documents/` and the indexes in `data/index/` and `data/folders/` are stored unencrypted – protect the program
   folder like the originals (e.g. on an encrypted drive). Deleting the program folder removes them.
 
 What remains: like every document search, the program parses untrusted files with libraries (PyMuPDF for
@@ -261,6 +342,7 @@ the developer's key – if you prefer to update deliberately, switch off *Menu �
 ```
 python/python/bin/python3 -I tests/test_all.py      # Linux
 python\python\python.exe -I tests\test_all.py        # Windows
+python/python/bin/python3 -I tests/test_cli.py       # command line and folder indexes
 python/python/bin/python3 -I tests/smoke_gui.py      # GUI smoke test (works without a screen)
 ```
 

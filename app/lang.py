@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 
 @dataclass(frozen=True)
@@ -200,6 +201,7 @@ for _l in LANGUAGES:
     _BY_SCRIPT[_l.script].append(_l)
 
 
+@lru_cache(maxsize=1 << 16)
 def _script_of(o: int) -> str | None:
     for name, ranges in _SCRIPTS:
         for a, b in ranges:

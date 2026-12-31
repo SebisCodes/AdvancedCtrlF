@@ -209,6 +209,9 @@ switch_python() {
 
 # ---------------------------------------------------------------- find Python
 recover_update
+for f in start.sh start.command advanced-ctrl-f; do     # an update may have left plain permissions
+    if [ -f "$ROOT/$f" ] && [ ! -x "$ROOT/$f" ]; then chmod u+x "$ROOT/$f" 2>/dev/null || true; fi
+done
 PY=""
 [ -n "$PYTHON_BIN" ] || switch_python
 if [ -n "$PYTHON_BIN" ]; then

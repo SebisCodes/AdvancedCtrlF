@@ -14,7 +14,7 @@ from pathlib import Path
 from xml.parsers import expat
 
 from .. import lang as langmod
-from .base import (Chunker, Context, ExtractError, Result, add_lines, clean, decode_bytes,
+from .base import (MAX_CHUNK, Chunker, Context, ExtractError, Result, add_lines, clean, decode_bytes,
                    read_member, safe_xml)
 from .ooxml import col_letter
 
@@ -66,6 +66,123 @@ def extract_text(path: Path, ctx: Context) -> Result:
     ch = Chunker()
     add_lines(ch, text, {"kind": "line"})
     return Result(ch.chunks, {"pages": text.count("\n") + 1, "language": _lang(ch.chunks)})
+
+
+# ------------------------------------------------------------------ Markdown
+MAX_HEADING = 200     # characters of a heading kept with every passage
+MAX_LINE = 2000       # longer lines are divided at a space
+_LINE_END = re.compile(r"\r\n|\r|\n")
+_HEADING = re.compile(r" {0,3}(#{1,6})[ \t](.*)")
+_FENCE = re.compile(r" {0,3}(?:(```)`*[^`]*$|(~~~))")
+
+
+def parse_heading(line: str) -> tuple[int, str] | None:
+    """Read a Markdown heading line ("## Title").
+
+    Args:
+        line (str): one line of the document.
+    Returns:
+        tuple[int, str] | None: level from 1 to 6 and the title, or None for any other line.
+    """
+    m = _HEADING.match(line)
+    if m is None:
+        return None
+    title = m.group(2).strip()
+    bare = title.rstrip("#")
+    if bare != title and bare[-1:] in ("", " ", "\t"):       # closing marks: "## Title ##"
+        title = bare.rstrip()
+    return (len(m.group(1)), title[:MAX_HEADING]) if title else None
+
+
+def split_line(line: str, size: int = MAX_LINE) -> list[str]:
+    """Divide a long line into pieces, at a space where there is one.
+
+    Args:
+        line (str): the line.
+        size (int): largest length of a piece in characters.
+    Returns:
+        list[str]: the pieces; joined together they are the line again.
+    """
+    pieces, start = [], 0
+    while len(line) - start > size:
+        cut = line.rfind(" ", start + size // 2, start + size)
+        cut = cut + 1 if cut >= 0 else start + size
+        pieces.append(line[start:cut])
+        start = cut
+    return pieces + [line[start:]]
+
+
+def split_markdown(text: str) -> list[dict]:
+    """Divide Markdown into passages that each belong to one heading.
+
+    Lines stay as they are, so line n of a passage is line loc["line"] + n of the file. A
+    piece of a divided line that continues the line before it carries loc["continued"].
+
+    Args:
+        text (str): the document.
+    Returns:
+        list[dict]: passages {"loc": {"kind", "line", "title", "headings"}, "text"}; "title" is
+            the nearest heading, "headings" the chain from the outermost to the nearest one.
+    """
+    out: list[dict] = []
+    chain: list[tuple[int, str]] = []
+    buf: list[str] = []
+    first = size = 0
+    fence = ""
+
+    def flush(continued: bool = False) -> None:
+        nonlocal buf, size
+        while buf and not buf[-1].strip():
+            buf.pop()
+        if buf:
+            loc = {"kind": "line", "line": first}
+            if chain:
+                loc.update(title=chain[-1][1], headings=[title for _, title in chain])
+            if continued:
+                loc["continued"] = True
+            out.append({"loc": loc, "text": "\n".join(buf)})
+        buf, size = [], 0
+
+    for number, line in enumerate(_LINE_END.split(text.replace("\x00", "")), 1):
+        line = line.rstrip()
+        mark = _FENCE.match(line)
+        if mark and fence in ("", mark.group(1) or mark.group(2)):
+            fence = "" if fence else mark.group(1) or mark.group(2)
+        heading = None if fence or mark else parse_heading(line)
+        if heading:
+            flush()
+            while chain and chain[-1][0] >= heading[0]:
+                chain.pop()
+            chain.append(heading)
+        if size + len(line) > MAX_CHUNK:
+            flush()
+        if not buf:
+            if not line:
+                continue
+            first = number
+        if len(line) > MAX_LINE:
+            for i, piece in enumerate(split_line(line)):
+                buf = [piece]
+                flush(continued=i > 0)
+            continue
+        buf.append(line)
+        size += len(line) + 1
+    flush()
+    return out
+
+
+def extract_markdown(path: Path, ctx: Context) -> Result:
+    """Read a Markdown file section by section.
+
+    Args:
+        path (Path): the file.
+        ctx (Context): settings and cancellation.
+    Returns:
+        Result: passages with line and headings, number of lines and language.
+    """
+    text = decode_bytes(_read(path))
+    chunks = split_markdown(text)
+    return Result(chunks, {"pages": text.count("\n") + 1, "language": _lang(chunks)})
 
 
 # ------------------------------------------------------------------ CSV/TSV

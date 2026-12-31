@@ -285,6 +285,21 @@ _BACKUP_NAME = re.compile(r"backup-[0-9A-Za-z][0-9A-Za-z._+-]*")
 _ENTRY_NAME = re.compile(r"[0-9A-Za-z._+-]+")
 
 
+LAUNCHERS = ("start.sh", "start.command", "advanced-ctrl-f")
+
+
+def set_launcher_modes(folder: Path) -> None:
+    """Make the launchers executable (macOS/Linux); unpacked files carry plain permissions.
+
+    Args:
+        folder (Path): program folder.
+    """
+    if os.name != "nt":
+        for name in LAUNCHERS:
+            if (folder / name).is_file():
+                os.chmod(folder / name, 0o755)
+
+
 def _entry_ok(name: str) -> bool:
     """A single top-level name of the program folder (no path, never data/config/python/.git)."""
     return bool(_ENTRY_NAME.fullmatch(name)) and name not in (".", "..") and name not in PROTECTED
@@ -351,6 +366,7 @@ def apply(root: Path, staged_dir: Path, public_key: bytes = PUBLIC_KEY) -> str:
         _check_archive(archive, m)
         (fresh / "new").mkdir()
         src = _unpack_checked(archive, fresh / "new", version)
+        set_launcher_modes(src)
         names = sorted(p.name for p in src.iterdir() if p.name not in PROTECTED)
         if not all(_entry_ok(n) for n in names):
             raise UpdateError("the archive contains unexpected file names")

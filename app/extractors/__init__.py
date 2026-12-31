@@ -12,7 +12,7 @@ from .base import Context, ExtractError, Result, binary_strings, looks_like_text
 from . import ooxml, odf, pdf, textual
 
 TEXT_EXT = {
-    ".txt", ".md", ".markdown", ".rst", ".log", ".ini", ".cfg", ".conf", ".toml", ".yaml", ".yml",
+    ".txt", ".rst", ".log", ".ini", ".cfg", ".conf", ".toml", ".yaml", ".yml",
     ".json", ".jsonl", ".py", ".js", ".ts", ".java", ".c", ".h", ".cpp", ".hpp", ".cs", ".go", ".rs",
     ".php", ".rb", ".sh", ".bat", ".ps1", ".sql", ".css", ".scss", ".tex", ".bib", ".srt", ".vtt",
     ".properties", ".env", ".kt", ".swift", ".lua", ".r", ".m", ".pl", ".vb", ".ics", ".vcf",
@@ -32,6 +32,7 @@ HANDLERS = {
     ".odt": odf.extract_odt, ".ott": odf.extract_odt, ".fodt": textual.extract_xml,
     ".odp": odf.extract_odp, ".otp": odf.extract_odp,
     ".ods": odf.extract_ods, ".ots": odf.extract_ods,
+    ".md": textual.extract_markdown, ".markdown": textual.extract_markdown,
     ".csv": textual.extract_csv, ".tsv": textual.extract_csv,
     ".html": textual.extract_html, ".htm": textual.extract_html, ".xhtml": textual.extract_html, ".mhtml": textual.extract_eml, ".mht": textual.extract_eml,
     ".xml": textual.extract_xml, ".svg": textual.extract_xml, ".xsd": textual.extract_xml, ".xsl": textual.extract_xml,
