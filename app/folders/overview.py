@@ -44,7 +44,7 @@ def collect_folders(config: dict) -> list[dict]:
         entry = {"folder": str(root), "state": "damaged", "documents": 0, "passages": 0, "added": 0, "changed": 0,
                  "removed": 0, "updated": "", "index_bytes": storage.get_database_path(root).stat().st_size}
         try:
-            with closing(storage.open_index(root)) as con:
+            with closing(storage.open_snapshot(root)) as con:
                 entry["state"], changes = get_state(con, root, storage.get_signature(config))
                 entry.update(added=len(changes.added), changed=len(changes.changed), removed=len(changes.removed),
                              documents=con.execute("SELECT count(*) FROM files").fetchone()[0],

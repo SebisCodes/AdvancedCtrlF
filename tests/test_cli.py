@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from app import cli  # noqa: E402
 from app.extractors.textual import split_markdown  # noqa: E402
-from app.folders import indexer, storage  # noqa: E402
+from app.folders import indexer, searcher, storage  # noqa: E402
 
 LAW = """# Bürgerliches Gesetzbuch (BGB)
 
@@ -282,10 +282,30 @@ class UpdateTests(Base):
             self.assertTrue(self.find(self.laws, "Kündigung"))
         self.index(self.laws)
 
+    def test_search_keeps_its_view_while_an_update_commits(self):
+        self.index(self.laws)
+        find_candidates = searcher.find_candidates
+
+        def find_then_update(*args):
+            ids = find_candidates(*args)
+            (self.laws / "bgb.md").unlink(missing_ok=True)
+            self.index(self.laws)
+            return ids
+
+        with mock.patch.object(searcher, "find_candidates", find_then_update):
+            self.assertEqual(self.find(self.laws, "Dienstvertrag")[0]["name"], "bgb.md")
+        self.assertEqual(self.find(self.laws, "Dienstvertrag"), [])
+
     def test_damaged_index_is_reported_and_rebuilt(self):
         self.index(self.laws)
         storage.get_database_path(self.laws).write_bytes(b"no database" * 1000)
-        self.assertEqual(self.run_cli("search", self.laws, "Kündigung")[:2], (cli.EXIT_UNUSABLE, ""))
+        opened, connect = [], storage.sqlite3.connect
+        with mock.patch.object(storage.sqlite3, "connect", lambda *a, **k: opened.append(connect(*a, **k)) or opened[-1]):
+            self.assertEqual(self.run_cli("search", self.laws, "Kündigung")[:2], (cli.EXIT_UNUSABLE, ""))
+        for con in opened:
+            with self.assertRaises(storage.sqlite3.ProgrammingError):                  # closed
+                con.execute("SELECT 1")
+        self.assertTrue(opened)
         self.assertTrue(self.index(self.laws)["rebuilt"])
         self.assertTrue(self.find(self.laws, "Kündigung"))
 
@@ -359,6 +379,11 @@ class SearchTests(Base):
         self.assertEqual((len(json.loads(out)["hits"]), json.loads(out)["more"]), (5, True))
         hits = self.find(self.laws, "Kaution", "--one-per-file")
         self.assertEqual((len(hits), len({h["path"] for h in hits})), (8, 8))
+        with mock.patch.object(searcher, "MIN_CANDIDATES", 1):                         # one file fills the candidates
+            self.write_files("laws", {"much.md": "## C\n\nPfand\n\n" * 30, "single.md": "Text und Pfand"})
+            self.index(self.laws)
+            result = json.loads(self.run_cli("search", self.laws, "Pfand", "--limit", "2", "--one-per-file", "--json")[1])
+            self.assertTrue(len(result["hits"]) == 2 or result["more"])
         for limit in ("0", "-1", "x", "10001", "²"):
             self.assertEqual(self.run_cli("search", self.laws, "Kaution", "--limit", limit)[0], cli.EXIT_USAGE, limit)
 

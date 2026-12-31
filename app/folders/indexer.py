@@ -314,4 +314,3 @@ def apply_changes(con: sqlite3.Connection, files: dict[str, FileState], changes:
     update_words(con)
     storage.set_meta(con, "complete", "1")
     con.execute("COMMIT")
-    con.execute("PRAGMA wal_checkpoint(TRUNCATE)")

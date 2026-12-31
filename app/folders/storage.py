@@ -116,9 +116,13 @@ def connect_database(path: Path, create: bool = False) -> sqlite3.Connection:
     """
     con = sqlite3.connect(f"{path.absolute().as_uri()}?mode={'rwc' if create else 'rw'}", uri=True, timeout=15,
                           isolation_level=None)
-    con.execute("PRAGMA trusted_schema=OFF")
-    con.execute("PRAGMA synchronous=NORMAL")
-    con.execute("PRAGMA cache_size=-32768")          # 32 MB
+    try:
+        con.execute("PRAGMA trusted_schema=OFF")
+        con.execute("PRAGMA synchronous=NORMAL")
+        con.execute("PRAGMA cache_size=-32768")      # 32 MB
+    except sqlite3.DatabaseError:                    # a damaged file is released, so that it can be replaced
+        con.close()
+        raise
     return con
 
 
@@ -169,6 +173,21 @@ def open_index(root: Path) -> sqlite3.Connection:
     if owner != str(root) or schema != str(SCHEMA):
         con.close()
         raise IndexUnusable(f"the index of {root} was written by another version of the program")
+    return con
+
+
+def open_snapshot(root: Path) -> sqlite3.Connection:
+    """Open the index of a folder for reading, as it stands at the first read.
+
+    An update that commits meanwhile stays invisible to this connection.
+
+    Args:
+        root (Path): real path of the folder.
+    Returns:
+        sqlite3.Connection: the index inside a read transaction that ends with the connection.
+    """
+    con = open_index(root)
+    con.execute("BEGIN")
     return con
 
 

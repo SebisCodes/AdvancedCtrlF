@@ -156,7 +156,7 @@ def run_search(args: argparse.Namespace, config: dict) -> int:
     from . import output
     root = storage.get_root(args.folder)
     set_stemming_off(config["stemming_off"])
-    with closing(storage.open_index(root)) as con:
+    with closing(storage.open_snapshot(root)) as con:
         complete = storage.get_meta(con, "complete") == "1"
         if not complete:
             print_message('the index is incomplete, hits may be missing - run "index" for this folder')
@@ -183,7 +183,7 @@ def run_show(args: argparse.Namespace, config: dict) -> int:
     from ..folders import reader, storage
     from . import output
     root = storage.get_root(args.folder)
-    with closing(storage.open_index(root)) as con:
+    with closing(storage.open_snapshot(root)) as con:
         extract = reader.read_extract(con, reader.get_inner_path(root, args.document), args.line, args.passage,
                                       args.context, args.section)
     output.print_extract(root, extract, args.json)

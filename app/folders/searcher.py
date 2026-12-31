@@ -473,7 +473,7 @@ def search_index(con: sqlite3.Connection, text: str, limit: int, one_per_file: b
             best.setdefault(entry[1].file, entry)
         ranked = list(best.values())
     marked = {w for e in expansions for w in e}
-    result = FolderResult(more=len(ranked) > limit, similar=similar)
+    result = FolderResult(more=len(ranked) > limit or len(ids) >= room, similar=similar)
     result.hits = [build_hit(*entry, query, marked) for entry in ranked[:limit]]
     for hit in result.hits:
         hit.relevance = max(1, round(100 * hit.score / (result.hits[0].score or 1.0)))
